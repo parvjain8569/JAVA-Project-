@@ -9,7 +9,13 @@ A student-level Java web application that simulates everyday banking tasks. The 
 - Deposit and PIN-authorized withdrawal
 - Account-to-account transfer with a confirmation prompt
 - Saved beneficiaries (stored in the browser for each account)
-- Passbook with account-scoped transaction lookup
+- Passbook with account-scoped transaction lookup, date/time, search, type filter and sorting
+- Dashboard analytics: total money in/out, transaction count and highest transaction
+- Profile update (name/email) and zero-balance account closure
+- Custom in-app confirmation modal for transfers
+- Java synchronized banking operations and a four-thread HTTP request pool
+- Java Stream API analytics, lambda-based transaction sorting and transaction timestamps
+- MySQL account overview view, transaction index, beneficiary relation and audit triggers
 - Downloadable CSV statement
 - Forgot/reset PIN flow using the registered email
 - Optional MySQL persistence through JDBC
@@ -44,7 +50,7 @@ Demo mode stores data in memory. Accounts and transactions are cleared when the 
 
 The MySQL Connector/J dependency is declared in `pom.xml`; Maven downloads it automatically. On startup, ApexBank loads existing accounts and transactions. After account creation, deposits, withdrawals, transfers and PIN changes, the updated data is saved through JDBC.
 
-The current classroom persistence layer saves the in-memory account and transaction collections together in a database transaction. It is designed for a single-user demonstration, not simultaneous production banking traffic.
+The persistence layer synchronizes account and transaction rows in a database transaction. The Java server uses a four-thread request pool and synchronized account-changing methods for this classroom simulation. This is not production banking software.
 
 ## Optional port change
 
@@ -73,7 +79,7 @@ ApexBank/
 ├── Account.java                 # Abstract account class
 ├── SavingsAccount.java          # Savings withdrawal rule
 ├── CurrentAccount.java          # Current account overdraft rule
-├── Transaction.java             # Transaction model
+├── Transaction.java             # Transaction model with LocalDateTime timestamp\n├── InterestBearing.java         # Savings interest interface
 ├── BankingException.java        # Custom exception classes
 ├── BankManager.java             # Banking operations and collections
 ├── DatabaseManager.java         # JDBC persistence (optional MySQL mode)
@@ -81,7 +87,7 @@ ApexBank/
 ├── Main.java                    # Application entry point and console menu
 ├── pom.xml                      # Maven + MySQL Connector/J dependency
 ├── db.properties.example        # MySQL configuration template
-├── database/schema.sql          # MySQL tables
+├── database/schema.sql          # MySQL tables, view, index and triggers
 ├── frontend/
 │   ├── index.html               # ApexBank pages and forms
 │   ├── style.css                # Shared responsive design

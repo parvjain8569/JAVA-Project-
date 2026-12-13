@@ -1,4 +1,4 @@
-public class SavingsAccount extends Account {
+public class SavingsAccount extends Account implements InterestBearing {
     double minBal = 1000.0;
 
     public SavingsAccount(String accNo, String name, String email, String pin, double balance) 
@@ -19,6 +19,10 @@ public class SavingsAccount extends Account {
         balance = balance - amt;
         System.out.println("Amount withdrawn: Rs " + amt);
         System.out.println("Remaining balance: Rs " + balance);
+    }
+
+    public double calculateInterest() {
+        return balance * 0.04;
     }
 
     public String getAccountType() {

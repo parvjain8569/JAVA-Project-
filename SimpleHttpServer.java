@@ -9,6 +9,8 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.util.HashMap;
+import java.util.concurrent.Executors;
+import java.util.Map;
 
 public class SimpleHttpServer {
     private BankManager bank;
@@ -30,8 +32,11 @@ public class SimpleHttpServer {
             server.createContext("/api/transfer", new TransferHandler());
             server.createContext("/api/transactions", new TransactionsHandler());
             server.createContext("/api/report", new ReportHandler());
+            server.createContext("/api/analytics", new AnalyticsHandler());
+            server.createContext("/api/update-profile", new UpdateProfileHandler());
+            server.createContext("/api/close-account", new CloseAccountHandler());
 
-            server.setExecutor(null);
+            server.setExecutor(Executors.newFixedThreadPool(4));
             server.start();
             System.out.println("Web server started at: http://localhost:" + port);
         } catch (Exception e) {
@@ -152,7 +157,7 @@ public class SimpleHttpServer {
             try {
                 StringBuilder sb = new StringBuilder("[");
                 int index = 0;
-                for (Account a : bank.map.values()) {
+                for (Account a : bank.getAccountsSnapshot()) {
                     if (index > 0) sb.append(",");
                     sb.append("{")
                       .append("\"accNo\":\"").append(a.accNo).append("\",")
@@ -298,8 +303,7 @@ public class SimpleHttpServer {
                 bank.login(requestedAccount, enteredPin);
                 StringBuilder sb = new StringBuilder("[");
                 boolean first = true;
-                for (int i = 0; i < bank.txns.size(); i++) {
-                    Transaction t = bank.txns.get(i);
+                for (Transaction t : bank.getTransactionsForAccount(requestedAccount)) {
                     if (!t.accNo.equalsIgnoreCase(requestedAccount.trim())) continue;
                     if (!first) sb.append(",");
                     first = false;
@@ -309,13 +313,61 @@ public class SimpleHttpServer {
                       .append("\"type\":\"").append(t.type).append("\",")
                       .append("\"amount\":").append(t.amount).append(",")
                       .append("\"balance\":").append(t.remBal).append(",")
-                      .append("\"remark\":\"").append(jsonEscape(t.remark)).append("\"")
+                      .append("\"remark\":\"").append(jsonEscape(t.remark)).append("\",")
+                      .append("\"timestamp\":\"").append(jsonEscape(t.getFormattedTimestamp())).append("\"")
                       .append("}");
                 }
                 sb.append("]");
                 sendJson(exchange, 200, sb.toString());
             } catch (Exception e) {
                 try { sendJson(exchange, 500, "{\"error\":\"" + e.getMessage() + "\"}"); } catch (Exception ignored) {}
+            }
+        }
+    }
+
+
+    class AnalyticsHandler implements HttpHandler {
+        public void handle(HttpExchange exchange) {
+            try {
+                HashMap<String, String> p = parseParams(getBody(exchange));
+                String accNo = p.get("accNo");
+                bank.login(accNo, p.get("pin"));
+                Map<String, Object> a = bank.getAnalytics(accNo);
+                String json = "{\"success\":true,"
+                        + "\"totalDeposited\":" + a.get("totalDeposited") + ","
+                        + "\"totalWithdrawn\":" + a.get("totalWithdrawn") + ","
+                        + "\"averageAmount\":" + a.get("averageAmount") + ","
+                        + "\"highestAmount\":" + a.get("highestAmount") + ","
+                        + "\"transactionCount\":" + a.get("transactionCount") + "}";
+                sendJson(exchange, 200, json);
+            } catch (Exception e) {
+                try { sendJson(exchange, 400, "{\"success\":false,\"message\":\"" + jsonEscape(e.getMessage()) + "\"}"); } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    class UpdateProfileHandler implements HttpHandler {
+        public void handle(HttpExchange exchange) {
+            try {
+                HashMap<String, String> p = parseParams(getBody(exchange));
+                bank.updateProfile(p.get("accNo"), p.get("pin"), p.get("name"), p.get("email"));
+                Account a = bank.findAccount(p.get("accNo"));
+                sendJson(exchange, 200, "{\"success\":true,\"name\":\"" + jsonEscape(a.name)
+                        + "\",\"email\":\"" + jsonEscape(a.email) + "\"}");
+            } catch (Exception e) {
+                try { sendJson(exchange, 400, "{\"success\":false,\"message\":\"" + jsonEscape(e.getMessage()) + "\"}"); } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    class CloseAccountHandler implements HttpHandler {
+        public void handle(HttpExchange exchange) {
+            try {
+                HashMap<String, String> p = parseParams(getBody(exchange));
+                bank.closeAccount(p.get("accNo"), p.get("pin"));
+                sendJson(exchange, 200, "{\"success\":true,\"message\":\"Account closed successfully.\"}");
+            } catch (Exception e) {
+                try { sendJson(exchange, 400, "{\"success\":false,\"message\":\"" + jsonEscape(e.getMessage()) + "\"}"); } catch (Exception ignored) {}
             }
         }
     }

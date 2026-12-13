@@ -52,7 +52,7 @@ Students often struggle to explain how a browser webpage (HTML/CSS/JS) communica
 ### Detailed Breakdown of the Steps:
 
 1. **Native Java HTTP Server (Zero External Frameworks)**:
-   - We use Java SE's built-in `com.sun.net.httpserver.HttpServer`. It binds to an `InetSocketAddress` on port `8080`.
+   - We use Java SE's built-in `com.sun.net.httpserver.HttpServer`. It binds to an `InetSocketAddress` on port `8080` and uses a four-thread pool (`Executors.newFixedThreadPool(4)`) to handle concurrent requests.
    - Every API endpoint is registered with `server.createContext(path, handler)`.
    - When a browser makes a request, the server allocates an `HttpExchange` object containing request headers, input streams, and output streams.
 
@@ -76,6 +76,21 @@ Students often struggle to explain how a browser webpage (HTML/CSS/JS) communica
      - `400 Bad Request`: Validation or business rule failed (`{"success": false, "message": "..."}`).
    - JavaScript receives the JSON response in `.then(data => ...)` and updates specific DOM elements (`document.getElementById("dashBal").innerText = ...`) without reloading the page.
 
+### Active REST Endpoints (`SimpleHttpServer.java`)
+| Method | Endpoint | Purpose |
+|---|---|---|
+| POST | `/api/create-account` | Create a customer account |
+| POST | `/api/login` | Verify account number and PIN |
+| POST | `/api/reset-pin` | Reset PIN after email check |
+| POST | `/api/deposit` | Deposit funds |
+| POST | `/api/withdraw` | Withdraw funds after PIN check |
+| POST | `/api/transfer` | Transfer between accounts |
+| GET | `/api/transactions?accNo=...&pin=...` | Return passbook rows for the verified account |
+| GET | `/api/report` | Return a basic bank summary |
+| POST | `/api/analytics` | Return per-account deposit/withdrawal totals, average, highest amount and count (Stream API) |
+| POST | `/api/update-profile` | Update name/email after PIN verification |
+| POST | `/api/close-account` | Close an account only when its balance is zero |
+
 ---
 
 ## 2. In-Depth Backend Java Source File Explanations
@@ -97,13 +112,14 @@ Here is every backend Java file, what Java concepts are used in each, and **why*
    - In banking, there is no such thing as a "generic" account. Every real account must be either a **Savings Account** (with interest & minimum balance) or a **Current Account** (with an overdraft limit). Making `Account` abstract prevents invalid operations like `new Account(...)`.
 2. **Why not an Interface?**
    - An interface cannot hold common mutable state variables (`balance`, `accNo`, `pin`) or share concrete common implementations (`deposit()`, `verifyPin()`). An abstract class allows us to write the `deposit()` and `verifyPin()` code **once** and reuse it across all account types, adhering strictly to the **DRY (Don't Repeat Yourself)** principle.
+   - However, we also define the `InterestBearing` interface (implemented by `SavingsAccount.calculateInterest()`) so the project demonstrates both abstract classes and interfaces.
 
 #### Why Encapsulation?
 - Fields like `balance` and `pin` are protected from arbitrary outside modification. A class outside `Account` cannot arbitrarily do `account.balance = 99999999;`. Any balance change must pass through `deposit()` or `withdraw()`, where validation checks (such as positive amounts and minimum balance rules) are strictly enforced.
 
 ---
 
-### File 2: `SavingsAccount.java` (Inheritance & Polymorphism)
+### File 2: `SavingsAccount.java` (Inheritance, Interface & Polymorphism)
 - **Role in Project:** Models a personal retail savings account.
 - **Key Code Elements:**
   - `extends Account`: Inherits all fields and methods from `Account`.
@@ -157,6 +173,15 @@ Here is every backend Java file, what Java concepts are used in each, and **why*
    - Error codes can be ignored by caller code. Exceptions **force** the calling layer (`BankManager` and `SimpleHttpServer`) to handle the error using structured `try-catch` blocks.
 2. **Why Checked Exceptions (`extends Exception`) instead of Unchecked (`extends RuntimeException`)?**
    - In financial applications, error conditions (like low balance) are **recoverable business scenarios**, not fatal programming bugs. Checked exceptions guarantee at compile-time that every transaction is surrounded by an error-handling path that returns a clear JSON error message to the user.
+
+#### Core Java & DBMS Concepts Covered Across the Merged Project
+- **Abstraction & Interfaces:** `Account` defines common account behaviour; `InterestBearing` is an interface implemented by `SavingsAccount` (`calculateInterest()`).
+- **Encapsulation, Inheritance & Polymorphism:** `SavingsAccount` and `CurrentAccount` extend `Account` and override `withdraw()`.
+- **Collections:** `HashMap` ($O(1)$ account lookup) and `ArrayList` (chronological passbook).
+- **Multithreading:** `synchronized` methods in `BankManager` protect balance updates; `Executors.newFixedThreadPool(4)` handles concurrent HTTP requests in `SimpleHttpServer`.
+- **Lambda & Streams:** Transaction sorting uses a lambda expression; `getAnalytics()` uses `filter`, `mapToDouble`, `average`, `max`, and `Collectors.groupingBy`.
+- **Date-Time API & File I/O:** `LocalDateTime` timestamps every `Transaction`; `BankManager.exportTransactionsCsv()` demonstrates `BufferedWriter` with try-with-resources.
+- **JDBC & DBMS:** `Connection`, `Statement`, `PreparedStatement`, `ResultSet`, `setAutoCommit(false)`, `commit()`, `rollback()`, plus `beneficiaries` FK table, `account_overview` view, index, and triggers in `database/schema.sql`.
 
 ---
 

@@ -1,6 +1,12 @@
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Map;
+import java.util.LinkedHashMap;
+import java.util.stream.Collectors;
+import java.io.BufferedWriter;
+import java.io.FileWriter;
+import java.io.IOException;
 import java.util.HashMap;
 
 public class BankManager {
@@ -9,17 +15,28 @@ public class BankManager {
 
     int accCount = 101;
     int txnCount = 1;
-
-    DatabaseManager dbManager;
+    DatabaseManager database;
 
     public BankManager() {
-        dbManager = new DatabaseManager();
-        if (dbManager.isEnabled()) {
-            dbManager.loadData(this);
+        database = new DatabaseManager();
+        if (database.isEnabled()) {
+            try {
+                database.load(this);
+                System.out.println("MySQL database connected. Existing ApexBank data loaded.");
+            } catch (Exception e) {
+                System.out.println("[DatabaseManager] Could not connect to MySQL (" + e.getMessage() + "). Falling back to demo (in-memory) mode.");
+                database.disable();
+            }
+        } else {
+            System.out.println("Running in demo mode (in-memory). Configure db.properties to enable MySQL storage.");
         }
     }
 
-    public Account openAccount(String name, String email, String pin, String type, double bal, double limit) throws Exception {
+    private void saveData() throws Exception {
+        if (database != null && database.isEnabled()) database.save(this);
+    }
+
+    public synchronized Account openAccount(String name, String email, String pin, String type, double bal, double limit) throws Exception {
         if (name == null || name.trim().equals("")) {
             throw new Exception("Name cannot be empty!");
         }
@@ -51,20 +68,13 @@ public class BankManager {
         if (bal > 0) {
             Transaction t = new Transaction(txnCount++, accNo, "CREDIT", bal, bal, "Opening balance");
             txns.add(t);
-            if (dbManager.isEnabled()) {
-                dbManager.saveAccount(acc, limit);
-                dbManager.updateBalanceAndRecordTxn(acc, t);
-            }
-        } else {
-            if (dbManager.isEnabled()) {
-                dbManager.saveAccount(acc, limit);
-            }
         }
 
+        saveData();
         return acc;
     }
 
-    public Account findAccount(String accNo) throws AccountNotFoundException {
+    public synchronized Account findAccount(String accNo) throws AccountNotFoundException {
         if (accNo == null) {
             throw new AccountNotFoundException("Account number cannot be empty!");
         }
@@ -76,7 +86,7 @@ public class BankManager {
         }
     }
 
-    public Account login(String accNo, String pin) throws Exception {
+    public synchronized Account login(String accNo, String pin) throws Exception {
         Account a = findAccount(accNo);
         if (!a.verifyPin(pin)) {
             throw new Exception("Incorrect Security PIN / Password! Please try again.");
@@ -84,7 +94,7 @@ public class BankManager {
         return a;
     }
 
-    public void resetPin(String accNo, String registeredEmail, String newPin) throws Exception {
+    public synchronized void resetPin(String accNo, String registeredEmail, String newPin) throws Exception {
         Account a = findAccount(accNo);
         if (!a.email.equalsIgnoreCase(registeredEmail.trim())) {
             throw new Exception("Email does not match our records for account " + accNo.trim().toUpperCase() + "!");
@@ -93,13 +103,11 @@ public class BankManager {
             throw new Exception("New Security PIN must be at least 4 digits!");
         }
         a.pin = newPin.trim();
-        if (dbManager.isEnabled()) {
-            dbManager.updatePin(a.accNo, a.pin);
-        }
+        saveData();
         System.out.println("PIN successfully updated for " + a.accNo);
     }
 
-    public void doDeposit(String targetAccNo, double amt, String depositorName) throws Exception {
+    public synchronized void doDeposit(String targetAccNo, double amt, String depositorName) throws Exception {
         Account a = findAccount(targetAccNo);
         a.deposit(amt);
         String note = (depositorName != null && !depositorName.trim().equals("")) 
@@ -107,12 +115,10 @@ public class BankManager {
                       : "Cash deposited";
         Transaction t = new Transaction(txnCount++, a.accNo, "DEPOSIT", amt, a.balance, note);
         txns.add(t);
-        if (dbManager.isEnabled()) {
-            dbManager.updateBalanceAndRecordTxn(a, t);
-        }
+        saveData();
     }
 
-    public void doWithdraw(String accNo, double amt, String enteredPin) throws Exception {
+    public synchronized void doWithdraw(String accNo, double amt, String enteredPin) throws Exception {
         Account a = findAccount(accNo);
         if (!a.verifyPin(enteredPin)) {
             throw new Exception("Incorrect Security PIN! Withdrawal rejected.");
@@ -120,12 +126,10 @@ public class BankManager {
         a.withdraw(amt);
         Transaction t = new Transaction(txnCount++, accNo, "WITHDRAW", amt, a.balance, "Self withdrawal");
         txns.add(t);
-        if (dbManager.isEnabled()) {
-            dbManager.updateBalanceAndRecordTxn(a, t);
-        }
+        saveData();
     }
 
-    public void doTransfer(String from, String to, double amt, String senderPin) throws Exception {
+    public synchronized void doTransfer(String from, String to, double amt, String senderPin) throws Exception {
         if (from.equalsIgnoreCase(to)) {
             throw new Exception("Source and destination account cannot be same!");
         }
@@ -151,15 +155,12 @@ public class BankManager {
 
         txns.add(t1);
         txns.add(t2);
-
-        if (dbManager.isEnabled()) {
-            dbManager.recordTransfer(a1, a2, t1, t2);
-        }
+        saveData();
 
         System.out.println("Transfer successful!");
     }
 
-    public void showPassbook(String accNo) {
+    public synchronized void showPassbook(String accNo) {
         System.out.println("\n--- Passbook for " + accNo + " ---");
         boolean found = false;
         for (int i = 0; i < txns.size(); i++) {
@@ -174,7 +175,7 @@ public class BankManager {
         }
     }
 
-    public void showSortedTransactions() {
+    public synchronized void showSortedTransactions() {
         if (txns.size() == 0) {
             System.out.println("No transactions to sort.");
             return;
@@ -182,17 +183,7 @@ public class BankManager {
 
         ArrayList<Transaction> list = new ArrayList<Transaction>(txns);
 
-        Collections.sort(list, new Comparator<Transaction>() {
-            public int compare(Transaction o1, Transaction o2) {
-                if (o1.amount < o2.amount) {
-                    return 1;
-                } else if (o1.amount > o2.amount) {
-                    return -1;
-                } else {
-                    return 0;
-                }
-            }
-        });
+        list.sort((o1, o2) -> Double.compare(o2.amount, o1.amount));
 
         System.out.println("\n--- Transactions sorted by amount (High to Low) ---");
         for (int i = 0; i < list.size(); i++) {
@@ -200,7 +191,7 @@ public class BankManager {
         }
     }
 
-    public void showSummary() {
+    public synchronized void showSummary() {
         System.out.println("\n--- Bank Report ---");
         System.out.println("Total Accounts: " + map.size());
 
@@ -211,4 +202,80 @@ public class BankManager {
         System.out.println("Total Cash in Bank: Rs " + totalCash);
         System.out.println("Total Transactions Done: " + txns.size());
     }
+    public synchronized void updateProfile(String accNo, String pin, String name, String email) throws Exception {
+        Account account = login(accNo, pin);
+        if (name == null || name.trim().isEmpty()) throw new Exception("Name cannot be empty.");
+        if (email == null || !email.trim().matches("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+$"))
+            throw new Exception("Please enter a valid email address.");
+        for (Account other : map.values()) {
+            if (!other.accNo.equalsIgnoreCase(account.accNo) && other.email.equalsIgnoreCase(email.trim()))
+                throw new Exception("That email address is already used by another account.");
+        }
+        account.name = name.trim();
+        account.email = email.trim();
+        saveData();
+    }
+
+    public synchronized void closeAccount(String accNo, String pin) throws Exception {
+        Account account = login(accNo, pin);
+        if (Math.abs(account.balance) > 0.001)
+            throw new Exception("Account can only be closed when its balance is exactly ₹0.00.");
+        map.remove(account.accNo);
+        txns.removeIf(transaction -> transaction.accNo.equalsIgnoreCase(account.accNo));
+        saveData();
+    }
+
+    public synchronized Map<String, Object> getAnalytics(String accNo) {
+        java.util.List<Transaction> own = txns.stream()
+                .filter(t -> t.accNo.equalsIgnoreCase(accNo))
+                .collect(Collectors.toList());
+        double deposited = own.stream()
+                .filter(t -> "DEPOSIT".equals(t.type) || "CREDIT".equals(t.type) || "TRANSFER-IN".equals(t.type))
+                .mapToDouble(t -> t.amount).sum();
+        double withdrawn = own.stream()
+                .filter(t -> "WITHDRAW".equals(t.type) || "TRANSFER-OUT".equals(t.type))
+                .mapToDouble(t -> t.amount).sum();
+        double average = own.stream().mapToDouble(t -> t.amount).average().orElse(0);
+        Transaction highest = own.stream().max((a, b) -> Double.compare(a.amount, b.amount)).orElse(null);
+        Map<String, Long> counts = own.stream().collect(Collectors.groupingBy(t -> t.type, LinkedHashMap::new, Collectors.counting()));
+        Map<String, Object> result = new LinkedHashMap<String, Object>();
+        result.put("totalDeposited", deposited);
+        result.put("totalWithdrawn", withdrawn);
+        result.put("averageAmount", average);
+        result.put("highestAmount", highest == null ? 0.0 : highest.amount);
+        result.put("transactionCount", own.size());
+        result.put("typeCounts", counts);
+        return result;
+    }
+
+    public synchronized void exportTransactionsCsv(String fileName) throws IOException {
+        try (BufferedWriter writer = new BufferedWriter(new FileWriter(fileName))) {
+            writer.write("Reference,Account,Type,Amount,Balance,Remark,Timestamp");
+            writer.newLine();
+            for (Transaction t : txns) {
+                writer.write(t.id + "," + csv(t.accNo) + "," + csv(t.type) + "," + t.amount + ","
+                        + t.remBal + "," + csv(t.remark) + "," + csv(t.getFormattedTimestamp()));
+                writer.newLine();
+            }
+        }
+    }
+
+    private String csv(String value) {
+        String clean = value == null ? "" : value.replace("\"", "\"\"");
+        return "\"" + clean + "\"";
+    }
+
+    public synchronized ArrayList<Transaction> getTransactionsForAccount(String accNo) {
+        return txns.stream().filter(t -> t.accNo.equalsIgnoreCase(accNo))
+                .collect(Collectors.toCollection(ArrayList::new));
+    }
+
+    public synchronized ArrayList<Account> getAccountsSnapshot() {
+        return new ArrayList<Account>(map.values());
+    }
+
+    public synchronized double getTotalCash() {
+        return map.values().stream().mapToDouble(a -> a.balance).sum();
+    }
+
 }

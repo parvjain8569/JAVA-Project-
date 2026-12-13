@@ -44,18 +44,21 @@ Everything currently in the project root (`c:\Users\parvj\OneDrive\Desktop\FOLDE
 ```text
 project/
 ├── Account.java                         # Abstract parent class for all bank accounts
-├── SavingsAccount.java                  # Child class: requires ₹1,000 minimum balance
+├── InterestBearing.java                 # Interface defining calculateInterest() for SavingsAccount
+├── SavingsAccount.java                  # Child class: requires ₹1,000 minimum balance & 4% interest
 ├── CurrentAccount.java                  # Child class: supports negative balance up to overdraft limit
-├── Transaction.java                     # Model representing one passbook transaction entry
+├── Transaction.java                     # Model representing one passbook entry + LocalDateTime timestamp
 ├── BankingException.java                # 3 custom checked exceptions for invalid banking actions
-├── BankManager.java                     # Central brain: manages accounts (HashMap) & transactions (ArrayList)
-├── DatabaseManager.java                 # JDBC layer: connects to MySQL using DriverManager & PreparedStatement
-├── SimpleHttpServer.java                # Built-in Java HTTP server serving frontend files + /api/* JSON routes
+├── BankManager.java                     # Synchronized brain: HashMap, ArrayList, Lambdas, Streams, CSV I/O
+├── DatabaseManager.java                 # JDBC layer: DriverManager, PreparedStatement, load/save ACID batching
+├── SimpleHttpServer.java                # Built-in JDK HTTP server (4-thread pool) + /api/* JSON routes
 ├── Main.java                            # Entry point: starts web server + optional 8-option terminal CLI menu
+├── pom.xml                              # Optional Maven config (also includes MySQL Connector/J dependency)
 ├── db.properties                        # Database toggle & MySQL connection settings (enabled=false by default)
 ├── start_backend.bat                    # Windows one-click script to compile (*.java) and start web mode
+├── start_backend.sh                     # Linux/macOS startup script
 ├── database/
-│   └── schema.sql                       # SQL DDL script creating `apexbank` DB, `accounts`, and `transactions`
+│   └── schema.sql                       # SQL DDL script: accounts, transactions, beneficiaries, view, triggers
 ├── frontend/
 │   ├── index.html                       # Single-page web app structure (Login, Register, Dashboard, Transfer, etc.)
 │   ├── style.css                        # Responsive navy/blue/off-white styling
@@ -68,7 +71,7 @@ project/
 └── .gitignore                           # Git ignore rules
 ```
 
-> **Note:** Notice there is **no Maven (`pom.xml`), no Spring Boot, no Node.js, and no external JSON libraries (like Jackson/Gson)**. Everything compiles directly with standard `javac *.java` and runs with `java Main`.
+> **Note:** Everything compiles directly with standard `javac -encoding UTF-8 *.java` and runs with `java Main` (no external frameworks like Spring Boot or Jackson are used). A `pom.xml` is also included for optional Maven + MySQL Connector/J builds.
 
 ---
 
@@ -133,16 +136,18 @@ Suppose a user opens `http://localhost:8080` and transfers **₹500** from `ACC1
 
 ---
 
-### 5.2 `SavingsAccount.java` — Everyday Personal Account
-- **Simple Meaning:** A normal savings account where you **must always leave at least ₹1,000 inside**. You cannot empty it below ₹1,000.
+### 5.2 `InterestBearing.java` & `SavingsAccount.java` — Interface + Personal Account
+- **Simple Meaning:** A normal savings account where you **must always leave at least ₹1,000 inside**, and it knows how to calculate 4% interest via the `InterestBearing` interface.
 - **Technical Details:**
-  - `public class SavingsAccount extends Account`
+  - `InterestBearing` is an `interface` declaring `double calculateInterest();`.
+  - `public class SavingsAccount extends Account implements InterestBearing`
   - **Field:** `double minBal = 1000.0;`
   - **Constructor:** Calls `super(...)`, then checks `if (balance < minBal)` -> throws `InsufficientBalanceException("Opening balance must be at least Rs 1000 for Savings")`.
   - **Overridden `withdraw(double amt)`:**
     - Rejects `amt <= 0` with `InvalidAmountException`.
     - Rejects `balance - amt < 1000.0` with `InsufficientBalanceException`.
     - Otherwise subtracts `amt` from `balance`.
+  - **`calculateInterest()`:** Returns `balance * 0.04`.
   - **`getAccountType()`:** Returns `"SAVINGS"`.
   - **`display()`:** Calls `super.display()` and prints Account Type + Min Balance.
 
@@ -259,8 +264,11 @@ Suppose a user opens `http://localhost:8080` and transfers **₹500** from `ACC1
 | `/api/deposit` | `DepositHandler` | `POST` | JSON: `targetAcc`, `amount`, optional `depositor` (defaults `"Self"`) | `{"success":true,"balance":...,"message":"Successfully deposited ₹... into ..."}` | `400` `{"success":false,"message":"..."}` |
 | `/api/withdraw` | `WithdrawHandler` | `POST` | JSON: `accNo`, `amount`, `pin` | `{"success":true,"balance":...,"message":"Withdrawal of ₹... successful!"}` | `400` `{"success":false,"message":"..."}` |
 | `/api/transfer` | `TransferHandler` | `POST` | JSON: `from`, `to`, `amount`, `pin` | `{"success":true,"message":"Transfer of ₹... to ... completed!"}` | `400` `{"success":false,"message":"..."}` |
-| `/api/transactions` | `TransactionsHandler` | `GET` | Query string: `?accNo=...&pin=...` (verifies PIN via `bank.login`) | JSON Array `[ {"id":1,"accNo":"ACC101","type":"CREDIT","amount":1000,"balance":1000,"remark":"Opening balance"}, ... ]` | `400` if missing params; `500` `{"error":"..."}` if auth/other error |
+| `/api/transactions` | `TransactionsHandler` | `GET` | Query string: `?accNo=...&pin=...` (verifies PIN via `bank.login`) | JSON Array `[ {"id":1,"accNo":"ACC101","type":"CREDIT","amount":1000,"balance":1000,"remark":"Opening balance","timestamp":"..."}, ... ]` | `400` if missing params; `500` `{"error":"..."}` if auth/other error |
 | `/api/report` | `ReportHandler` | `GET` | None | `{"accounts":N,"cash":total,"transactions":M}` | `500` `{"error":"..."}` |
+| `/api/analytics` | `AnalyticsHandler` | `POST` | JSON: `accNo`, `pin` | Stream-computed `totalDeposited`, `totalWithdrawn`, `averageAmount`, `highestAmount`, `transactionCount` | `400` `{"success":false,"message":"..."}` |
+| `/api/update-profile` | `UpdateProfileHandler` | `POST` | JSON: `accNo`, `pin`, `name`, `email` | `{"success":true,"name":"...","email":"..."}` | `400` `{"success":false,"message":"..."}` |
+| `/api/close-account` | `CloseAccountHandler` | `POST` | JSON: `accNo`, `pin` (only succeeds if balance is ₹0.00) | `{"success":true,"message":"Account closed successfully."}` | `400` `{"success":false,"message":"..."}` |
 
 > **Code Note for AI:** `SimpleHttpServer` also defines an inner class `AccountsHandler` (lines 150–172) that serializes all accounts as JSON, though `start()` intentionally does not bind it to a route (to avoid exposing unauthenticated account lists on the web UI).
 
@@ -394,8 +402,4 @@ If someone asks **"Why did you build it this way?"**, here are the simplest hone
 
 ## 10. Known Boundaries & Honest Limitations (For AI Awareness)
 - **In-Memory Demo Mode:** When `database.enabled=false`, accounts and transactions live only in RAM and reset when the Java server stops.
-- **No `pom.xml` / `lib/` folder:** Previously cleaned up by the user to keep the directory pure Core Java. Enabling MySQL requires adding the MySQL Connector/J JAR to the classpath manually.
-- **PINs & Auth:** PINs are stored as plain strings (for academic simplicity) and there is no server-side JWT/cookie session; the frontend sends `accNo` + `pin` when fetching `/api/transactions` or performing withdrawals/transfers.
-- **Register Form vs Backend:** In `index.html`, `#regBal` has HTML `min="1000"` even if `CURRENT` is selected, though `CurrentAccount.java` itself allows opening balance `>= 0`.
-- **Beneficiaries:** Stored purely in browser `localStorage`, not synced to Java or MySQL.
-- **Concurrency:** `SimpleHttpServer` uses `server.setExecutor(null)` (sequential request handling on the default single thread), and `BankManager` methods do not declare the `synchronized` keyword; JDBC transactions provide DB-level atomicity via `setAutoCommit(false)` / `commit()` / `rollback()`.
+- **Concurrency & Threading:** `SimpleHttpServer` uses `Executors.newFixedThreadPool(4)` for concurrent HTTP requests, and `BankManager` marks banking methods `synchronized` to protect against race conditions. In JDBC mode, `DatabaseManager` wraps saves in `conn.setAutoCommit(false)` / `commit()` / `rollback()`.

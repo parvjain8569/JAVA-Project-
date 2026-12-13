@@ -1,62 +1,35 @@
 import java.io.FileInputStream;
-import java.io.InputStream;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.sql.Statement;
+import java.sql.Timestamp;
+import java.time.LocalDateTime;
 import java.util.Properties;
 
-/**
- * DatabaseManager handles standard JDBC operations for ApexBank.
- * Strictly follows the 25CSE0202 (Java) and 24CSE0209 (DBMS) syllabi:
- * - DriverManager for Connection management
- * - PreparedStatement with parameterized queries (?)
- * - ResultSet traversal and typed getters
- * - Transaction management (setAutoCommit, commit, rollback)
- * - Graceful fallback to in-memory mode if DB is unavailable
- */
+/** Optional MySQL persistence layer via JDBC. Configure db.properties to enable it. */
 public class DatabaseManager {
-    private boolean enabled = false;
-    private String url = "jdbc:mysql://localhost:3306/apexbank?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC";
-    private String user = "root";
-    private String password = "";
+    private String url;
+    private String username;
+    private String password;
+    private boolean enabled;
 
     public DatabaseManager() {
-        loadConfig();
-        if (enabled) {
-            initDatabase();
-        }
-    }
-
-    private void loadConfig() {
-        Properties props = new Properties();
-        try (InputStream in = new FileInputStream("db.properties")) {
-            props.load(in);
-            enabled = Boolean.parseBoolean(props.getProperty("database.enabled", "false"));
-            url = props.getProperty("database.url", url);
-            user = props.getProperty("database.user", user);
-            password = props.getProperty("database.password", password);
-        } catch (Exception e) {
-            // If file missing or unreadable, default is in-memory
-            enabled = false;
-        }
-    }
-
-    private void initDatabase() {
-        try {
-            Class.forName("com.mysql.cj.jdbc.Driver");
-            try (Connection conn = getConnection()) {
-                if (conn != null) {
-                    System.out.println("[DatabaseManager] Connected to MySQL database successfully.");
-                }
+        Properties properties = new Properties();
+        try (FileInputStream input = new FileInputStream("db.properties")) {
+            properties.load(input);
+            enabled = Boolean.parseBoolean(properties.getProperty("database.enabled", "false"));
+            url = properties.getProperty("database.url", "jdbc:mysql://localhost:3306/apexbank?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC");
+            username = properties.getProperty("database.username", properties.getProperty("database.user", "root"));
+            password = properties.getProperty("database.password", "");
+            if (enabled) {
+                Class.forName("com.mysql.cj.jdbc.Driver");
             }
         } catch (ClassNotFoundException e) {
-            System.out.println("[DatabaseManager] MySQL JDBC Driver not found. Operating in In-Memory mode.");
+            System.out.println("[DatabaseManager] MySQL JDBC driver not found. Operating in demo (in-memory) mode.");
             enabled = false;
-        } catch (SQLException e) {
-            System.out.println("[DatabaseManager] Database connection failed (" + e.getMessage() + "). Operating in In-Memory mode.");
+        } catch (Exception e) {
             enabled = false;
         }
     }
@@ -65,214 +38,185 @@ public class DatabaseManager {
         return enabled;
     }
 
-    public Connection getConnection() throws SQLException {
+    public void disable() {
+        this.enabled = false;
+    }
+
+    private Connection connect() throws Exception {
         if (!enabled) return null;
-        return DriverManager.getConnection(url, user, password);
+        return DriverManager.getConnection(url, username, password);
     }
 
-    // 1. Load all accounts and transactions into BankManager at startup
-    public void loadData(BankManager bank) {
+    public void load(BankManager bank) throws Exception {
         if (!enabled) return;
+        try (Connection connection = connect()) {
+            createTables(connection);
+            bank.map.clear();
+            bank.txns.clear();
+            int highestAccount = 100;
+            int highestTransaction = 0;
 
-        try (Connection conn = getConnection()) {
-            if (conn == null) return;
-
-            // Load Accounts using Statement and ResultSet
-            String accSql = "SELECT acc_no, name, email, pin, type, balance, overdraft_limit FROM accounts";
-            try (Statement stmt = conn.createStatement();
-                 ResultSet rs = stmt.executeQuery(accSql)) {
-                
-                int maxAccNum = 100;
-                while (rs.next()) {
-                    String accNo = rs.getString("acc_no");
-                    String name = rs.getString("name");
-                    String email = rs.getString("email");
-                    String pin = rs.getString("pin");
-                    String type = rs.getString("type");
-                    double balance = rs.getDouble("balance");
-                    double limit = rs.getDouble("overdraft_limit");
-
-                    Account acc;
+            try (Statement accountStatement = connection.createStatement();
+                 ResultSet accounts = accountStatement.executeQuery(
+                         "SELECT account_no, customer_name, email, pin, account_type, balance, overdraft_limit FROM accounts ORDER BY account_no")) {
+                while (accounts.next()) {
+                    String accountNo = accounts.getString("account_no");
+                    String type = accounts.getString("account_type");
+                    Account account;
                     if ("CURRENT".equalsIgnoreCase(type)) {
-                        acc = new CurrentAccount(accNo, name, email, pin, balance, limit);
+                        account = new CurrentAccount(
+                                accountNo,
+                                accounts.getString("customer_name"),
+                                accounts.getString("email"),
+                                accounts.getString("pin"),
+                                accounts.getDouble("balance"),
+                                accounts.getDouble("overdraft_limit"));
                     } else {
-                        acc = new SavingsAccount(accNo, name, email, pin, balance);
+                        account = new SavingsAccount(
+                                accountNo,
+                                accounts.getString("customer_name"),
+                                accounts.getString("email"),
+                                accounts.getString("pin"),
+                                accounts.getDouble("balance"));
                     }
-                    bank.map.put(accNo, acc);
-
-                    // Track maximum account sequence number
-                    if (accNo.startsWith("ACC")) {
-                        try {
-                            int num = Integer.parseInt(accNo.substring(3));
-                            if (num > maxAccNum) maxAccNum = num;
-                        } catch (NumberFormatException ignored) {}
-                    }
+                    bank.map.put(accountNo, account);
+                    try {
+                        highestAccount = Math.max(highestAccount, Integer.parseInt(accountNo.replaceAll("[^0-9]", "")));
+                    } catch (Exception ignored) { }
                 }
-                bank.accCount = maxAccNum + 1;
             }
 
-            // Load Transactions using Statement and ResultSet
-            String txnSql = "SELECT id, acc_no, type, amount, balance, remark FROM transactions ORDER BY id ASC";
-            try (Statement stmt = conn.createStatement();
-                 ResultSet rs = stmt.executeQuery(txnSql)) {
-                
-                int maxTxnId = 0;
-                while (rs.next()) {
-                    int id = rs.getInt("id");
-                    String accNo = rs.getString("acc_no");
-                    String type = rs.getString("type");
-                    double amount = rs.getDouble("amount");
-                    double balance = rs.getDouble("balance");
-                    String remark = rs.getString("remark");
-
-                    Transaction t = new Transaction(id, accNo, type, amount, balance, remark);
-                    bank.txns.add(t);
-                    if (id > maxTxnId) maxTxnId = id;
+            try (Statement transactionStatement = connection.createStatement();
+                 ResultSet transactions = transactionStatement.executeQuery(
+                         "SELECT id, account_no, type, amount, remaining_balance, remark, created_at FROM transactions ORDER BY id")) {
+                while (transactions.next()) {
+                    int id = transactions.getInt("id");
+                    Timestamp created = transactions.getTimestamp("created_at");
+                    LocalDateTime timestamp = created == null ? LocalDateTime.now() : created.toLocalDateTime();
+                    bank.txns.add(new Transaction(
+                            id,
+                            transactions.getString("account_no"),
+                            transactions.getString("type"),
+                            transactions.getDouble("amount"),
+                            transactions.getDouble("remaining_balance"),
+                            transactions.getString("remark"),
+                            timestamp));
+                    highestTransaction = Math.max(highestTransaction, id);
                 }
-                bank.txnCount = maxTxnId + 1;
             }
 
-            System.out.println("[DatabaseManager] Loaded " + bank.map.size() + " accounts and " + bank.txns.size() + " transactions from MySQL.");
+            bank.accCount = highestAccount + 1;
+            bank.txnCount = highestTransaction + 1;
+        }
+    }
+
+    private void createTables(Connection connection) throws Exception {
+        try (Statement statement = connection.createStatement()) {
+            statement.executeUpdate(
+                    "CREATE TABLE IF NOT EXISTS accounts (" +
+                    "account_no VARCHAR(20) PRIMARY KEY, " +
+                    "customer_name VARCHAR(100) NOT NULL, " +
+                    "email VARCHAR(150) NOT NULL UNIQUE, " +
+                    "pin VARCHAR(20) NOT NULL, " +
+                    "account_type VARCHAR(20) NOT NULL, " +
+                    "balance DECIMAL(14,2) NOT NULL, " +
+                    "overdraft_limit DECIMAL(14,2) NOT NULL DEFAULT 0)");
+            statement.executeUpdate(
+                    "CREATE TABLE IF NOT EXISTS transactions (" +
+                    "id INT PRIMARY KEY, " +
+                    "account_no VARCHAR(20) NOT NULL, " +
+                    "type VARCHAR(30) NOT NULL, " +
+                    "amount DECIMAL(14,2) NOT NULL, " +
+                    "remaining_balance DECIMAL(14,2) NOT NULL, " +
+                    "remark VARCHAR(255), " +
+                    "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, " +
+                    "CONSTRAINT fk_transactions_account FOREIGN KEY (account_no) REFERENCES accounts(account_no) ON DELETE CASCADE)");
+        }
+    }
+
+    /** Saves the in-memory collections as one ACID database transaction for this single-user classroom simulator. */
+    public void save(BankManager bank) throws Exception {
+        if (!enabled) return;
+        Connection connection = connect();
+        try {
+            createTables(connection);
+            connection.setAutoCommit(false);
+
+            java.util.Set<String> liveAccounts = new java.util.HashSet<String>();
+            try (PreparedStatement accountInsert = connection.prepareStatement(
+                    "INSERT INTO accounts(account_no, customer_name, email, pin, account_type, balance, overdraft_limit) VALUES(?,?,?,?,?,?,?) " +
+                    "ON DUPLICATE KEY UPDATE customer_name=VALUES(customer_name), email=VALUES(email), pin=VALUES(pin), account_type=VALUES(account_type), balance=VALUES(balance), overdraft_limit=VALUES(overdraft_limit)")) {
+                for (Account account : bank.map.values()) {
+                    liveAccounts.add(account.accNo);
+                    accountInsert.setString(1, account.accNo);
+                    accountInsert.setString(2, account.name);
+                    accountInsert.setString(3, account.email);
+                    accountInsert.setString(4, account.pin);
+                    accountInsert.setString(5, account.getAccountType());
+                    accountInsert.setDouble(6, account.balance);
+                    accountInsert.setDouble(7, account instanceof CurrentAccount ? ((CurrentAccount) account).limit : 0);
+                    accountInsert.addBatch();
+                }
+                accountInsert.executeBatch();
+            }
+
+            java.util.Set<Integer> liveTransactions = new java.util.HashSet<Integer>();
+            try (PreparedStatement transactionInsert = connection.prepareStatement(
+                    "INSERT INTO transactions(id, account_no, type, amount, remaining_balance, remark, created_at) VALUES(?,?,?,?,?,?,?) " +
+                    "ON DUPLICATE KEY UPDATE account_no=VALUES(account_no), type=VALUES(type), amount=VALUES(amount), remaining_balance=VALUES(remaining_balance), remark=VALUES(remark), created_at=VALUES(created_at)")) {
+                for (Transaction transaction : bank.txns) {
+                    liveTransactions.add(transaction.id);
+                    transactionInsert.setInt(1, transaction.id);
+                    transactionInsert.setString(2, transaction.accNo);
+                    transactionInsert.setString(3, transaction.type);
+                    transactionInsert.setDouble(4, transaction.amount);
+                    transactionInsert.setDouble(5, transaction.remBal);
+                    transactionInsert.setString(6, transaction.remark);
+                    transactionInsert.setTimestamp(7, Timestamp.valueOf(transaction.timestamp));
+                    transactionInsert.addBatch();
+                }
+                transactionInsert.executeBatch();
+            }
+
+            java.util.List<Integer> staleTransactions = new java.util.ArrayList<Integer>();
+            try (Statement s = connection.createStatement();
+                 ResultSet oldTransactions = s.executeQuery("SELECT id FROM transactions")) {
+                while (oldTransactions.next()) {
+                    int oldId = oldTransactions.getInt(1);
+                    if (!liveTransactions.contains(oldId)) staleTransactions.add(oldId);
+                }
+            }
+            try (PreparedStatement deleteTransaction = connection.prepareStatement("DELETE FROM transactions WHERE id=?")) {
+                for (Integer oldId : staleTransactions) {
+                    deleteTransaction.setInt(1, oldId);
+                    deleteTransaction.addBatch();
+                }
+                deleteTransaction.executeBatch();
+            }
+
+            java.util.List<String> staleAccounts = new java.util.ArrayList<String>();
+            try (Statement s = connection.createStatement();
+                 ResultSet oldAccounts = s.executeQuery("SELECT account_no FROM accounts")) {
+                while (oldAccounts.next()) {
+                    String oldAccount = oldAccounts.getString(1);
+                    if (!liveAccounts.contains(oldAccount)) staleAccounts.add(oldAccount);
+                }
+            }
+            try (PreparedStatement deleteAccount = connection.prepareStatement("DELETE FROM accounts WHERE account_no=?")) {
+                for (String oldAccount : staleAccounts) {
+                    deleteAccount.setString(1, oldAccount);
+                    deleteAccount.addBatch();
+                }
+                deleteAccount.executeBatch();
+            }
+
+            connection.commit();
         } catch (Exception e) {
-            System.out.println("[DatabaseManager] Warning: Error loading from database: " + e.getMessage());
-        }
-    }
-
-    // 2. Save a newly opened account using PreparedStatement
-    public void saveAccount(Account a, double limit) {
-        if (!enabled) return;
-
-        String sql = "INSERT INTO accounts (acc_no, name, email, pin, type, balance, overdraft_limit) VALUES (?, ?, ?, ?, ?, ?, ?)";
-        try (Connection conn = getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
-
-            ps.setString(1, a.accNo);
-            ps.setString(2, a.name);
-            ps.setString(3, a.email);
-            ps.setString(4, a.pin);
-            ps.setString(5, a.getAccountType().toUpperCase());
-            ps.setDouble(6, a.balance);
-            ps.setDouble(7, limit);
-
-            ps.executeUpdate();
-        } catch (SQLException e) {
-            System.out.println("[DatabaseManager] Error saving account " + a.accNo + ": " + e.getMessage());
-        }
-    }
-
-    // 3. Update account balance and record a transaction
-    public void updateBalanceAndRecordTxn(Account a, Transaction t) {
-        if (!enabled) return;
-
-        Connection conn = null;
-        try {
-            conn = getConnection();
-            if (conn == null) return;
-
-            // Start SQL transaction (ACID properties & Lab 16)
-            conn.setAutoCommit(false);
-
-            // Update balance
-            String updateSql = "UPDATE accounts SET balance = ? WHERE acc_no = ?";
-            try (PreparedStatement psUpdate = conn.prepareStatement(updateSql)) {
-                psUpdate.setDouble(1, a.balance);
-                psUpdate.setString(2, a.accNo);
-                psUpdate.executeUpdate();
-            }
-
-            // Insert transaction
-            String insertSql = "INSERT INTO transactions (id, acc_no, type, amount, balance, remark) VALUES (?, ?, ?, ?, ?, ?)";
-            try (PreparedStatement psInsert = conn.prepareStatement(insertSql)) {
-                psInsert.setInt(1, t.id);
-                psInsert.setString(2, t.accNo);
-                psInsert.setString(3, t.type);
-                psInsert.setDouble(4, t.amount);
-                psInsert.setDouble(5, t.remBal);
-                psInsert.setString(6, t.remark);
-                psInsert.executeUpdate();
-            }
-
-            conn.commit(); // Commit transaction
-        } catch (SQLException e) {
-            if (conn != null) {
-                try { conn.rollback(); } catch (SQLException ignored) {}
-            }
-            System.out.println("[DatabaseManager] Transaction rollback on account update: " + e.getMessage());
+            try { connection.rollback(); } catch (Exception ignored) { }
+            throw e;
         } finally {
-            if (conn != null) {
-                try { conn.setAutoCommit(true); conn.close(); } catch (SQLException ignored) {}
-            }
-        }
-    }
-
-    // 4. Update PIN
-    public void updatePin(String accNo, String newPin) {
-        if (!enabled) return;
-
-        String sql = "UPDATE accounts SET pin = ? WHERE acc_no = ?";
-        try (Connection conn = getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setString(1, newPin);
-            ps.setString(2, accNo);
-            ps.executeUpdate();
-        } catch (SQLException e) {
-            System.out.println("[DatabaseManager] Error updating PIN for " + accNo + ": " + e.getMessage());
-        }
-    }
-
-    // 5. Transfer between accounts with full ACID transaction management (Lab 16)
-    public void recordTransfer(Account sender, Account receiver, Transaction tSender, Transaction tReceiver) {
-        if (!enabled) return;
-
-        Connection conn = null;
-        try {
-            conn = getConnection();
-            if (conn == null) return;
-
-            conn.setAutoCommit(false); // Begin transaction
-
-            // Update sender balance
-            String updateSql = "UPDATE accounts SET balance = ? WHERE acc_no = ?";
-            try (PreparedStatement ps = conn.prepareStatement(updateSql)) {
-                ps.setDouble(1, sender.balance);
-                ps.setString(2, sender.accNo);
-                ps.executeUpdate();
-
-                ps.setDouble(1, receiver.balance);
-                ps.setString(2, receiver.accNo);
-                ps.executeUpdate();
-            }
-
-            // Insert sender transaction record
-            String insertSql = "INSERT INTO transactions (id, acc_no, type, amount, balance, remark) VALUES (?, ?, ?, ?, ?, ?)";
-            try (PreparedStatement ps = conn.prepareStatement(insertSql)) {
-                ps.setInt(1, tSender.id);
-                ps.setString(2, tSender.accNo);
-                ps.setString(3, tSender.type);
-                ps.setDouble(4, tSender.amount);
-                ps.setDouble(5, tSender.remBal);
-                ps.setString(6, tSender.remark);
-                ps.executeUpdate();
-
-                ps.setInt(1, tReceiver.id);
-                ps.setString(2, tReceiver.accNo);
-                ps.setString(3, tReceiver.type);
-                ps.setDouble(4, tReceiver.amount);
-                ps.setDouble(5, tReceiver.remBal);
-                ps.setString(6, tReceiver.remark);
-                ps.executeUpdate();
-            }
-
-            conn.commit(); // Both succeeded -> Commit
-        } catch (SQLException e) {
-            if (conn != null) {
-                try { conn.rollback(); } catch (SQLException ignored) {} // Failure -> Rollback
-            }
-            System.out.println("[DatabaseManager] Transfer transaction rollback: " + e.getMessage());
-        } finally {
-            if (conn != null) {
-                try { conn.setAutoCommit(true); conn.close(); } catch (SQLException ignored) {}
-            }
+            try { connection.setAutoCommit(true); } catch (Exception ignored) { }
+            try { connection.close(); } catch (Exception ignored) { }
         }
     }
 }

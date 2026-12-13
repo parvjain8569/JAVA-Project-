@@ -13,10 +13,14 @@ public class Main {
         }
         server.start(port);
 
+        
+        System.out.println("  APEXBANK SERVER IS RUNNING!");
+        System.out.println("  Open in browser: http://localhost:" + port);
+        
+
         // Web-only mode is used by start_backend.bat so students do not
         // have to interact with the separate console banking menu.
         if (args.length > 1 && "web".equalsIgnoreCase(args[1])) {
-            System.out.println("ApexBank is ready. Open http://localhost:" + port + " in your browser.");
             try {
                 new CountDownLatch(1).await();
             } catch (InterruptedException e) {

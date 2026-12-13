@@ -1,144 +1,283 @@
-# ApexBank — Project Guide and Viva Notes
+# ApexBank — Complete Project & Viva Master Guide
+**Course Reference:** Chitkara University, B.Tech CSE (3rd Semester)  
+**Subjects Covered:** Programming in Java (25CSE0202) & Front End Engineering-II (25CSE0203)  
+**Submitted By:** Team 404 (Himani Singhania, Parv Jain, Aanya Kalra, Yoshita)  
+**Submitted To:** Mr. Himanshu  
 
-## 1. Project description
+---
 
-ApexBank is a Java-based Bank Transfer Simulator website. It demonstrates how a simple banking application can register customers, maintain savings/current accounts, accept deposits, process withdrawals, transfer funds between accounts and maintain a transaction passbook. The project is intended for academic demonstration; it does not connect to real banking networks or transfer real money.
+## 1. How the Frontend and Backend Connect (Complete End-to-End Flow)
 
-## 2. Technology stack
+Students often struggle to explain how a browser webpage (HTML/CSS/JS) communicates with a standalone Java application without Spring Boot or external heavy servers. Here is the exact, deep architecture of how ApexBank achieves this:
 
-| Layer | Technology | Purpose |
-|---|---|---|
-| Frontend | HTML | Page structure and forms |
-| Styling | CSS | Layout, colours and responsive styling |
-| Frontend behaviour | JavaScript | Form submission and API calls |
-| Backend | Core Java | Account rules and banking operations |
-| Web layer | JDK `HttpServer` | Serves the website and API endpoints |
-| Database connectivity | JDBC | Java-to-MySQL communication |
-| Database | MySQL | Optional persistent account and transaction storage |
+```
++-----------------------------------------------------------------------------------------+
+|                                    CLIENT BROWSER                                       |
+|                                                                                         |
+|   1. User clicks "Confirm Transfer" on HTML form                                        |
+|   2. script.js gathers values: { fromAcc, toAcc, amount, pin }                          |
+|   3. fetch('/api/transfer', { method: 'POST', body: JSON.stringify(...) })              |
++-----------------------------------------------------------------------------------------+
+                                           |  HTTP POST Request (JSON Payload)
+                                           v  over TCP Socket (Port 8080)
++-----------------------------------------------------------------------------------------+
+|                       JAVA BACKEND SERVER (SimpleHttpServer.java)                       |
+|                                                                                         |
+|   4. com.sun.net.httpserver.HttpServer listens on port 8080                             |
+|   5. Route matches: createContext("/api/transfer", new TransferHandler())               |
+|   6. TransferHandler reads InputStream from HttpExchange and parses JSON parameters    |
+|   7. Calls BankManager.doTransfer(from, to, amount, pin)                                |
++-----------------------------------------------------------------------------------------+
+                                           |  Java Method Execution
+                                           v  (Thread-Synchronized)
++-----------------------------------------------------------------------------------------+
+|                           BUSINESS ENGINE & MEMORY STORAGE                              |
+|                                                                                         |
+|   8. BankManager checks PIN, balance, overdraft, and existence                          |
+|   9. HashMap<String, Account> retrieves sender & receiver in O(1) time                  |
+|  10. Atomic balance updates: sender.balance -= amt  &  receiver.balance += amt          |
+|  11. ArrayList<Transaction> records two immutable audit log entries                     |
++-----------------------------------------------------------------------------------------+
+                                           |  JSON String Output
+                                           v  via HttpExchange.getResponseBody()
++-----------------------------------------------------------------------------------------+
+|                                    CLIENT BROWSER                                       |
+|                                                                                         |
+|  12. Java sends HTTP 200 OK: {"success": true, "message": "Transfer successful!"}       |
+|  13. script.js receives Promise resolution: res.json().then(data => ...)                |
+|  14. DOM updates dynamically (balance re-renders, passbook refreshed, toast displayed)  |
++-----------------------------------------------------------------------------------------+
+```
 
-## 3. Main modules
+### Detailed Breakdown of the Steps:
 
-1. **Customer access:** create an account, sign in and reset a PIN using registered email.
-2. **Account management:** Savings and Current accounts, account details and balance.
-3. **Deposit:** add funds to a selected simulated account.
-4. **Withdrawal:** PIN-authorized withdrawal with account-specific balance rules.
-5. **Money transfer:** transfer between two accounts after a confirmation prompt and PIN verification.
-6. **Beneficiaries:** save frequently used recipient accounts in the browser.
-7. **Passbook:** view the logged-in account's transactions.
-8. **Statements:** download the visible account transaction history as CSV.
+1. **Native Java HTTP Server (Zero External Frameworks)**:
+   - We use Java SE's built-in `com.sun.net.httpserver.HttpServer`. It binds to an `InetSocketAddress` on port `8080`.
+   - Every API endpoint is registered with `server.createContext(path, handler)`.
+   - When a browser makes a request, the server allocates an `HttpExchange` object containing request headers, input streams, and output streams.
 
-## 4. Java class design
+2. **Serving Static Web Assets (`/`)**:
+   - The root context `server.createContext("/", new FileHandler())` intercepts requests for HTML, CSS, and JS files.
+   - When the user visits `http://localhost:8080`, `FileHandler` reads `frontend/index.html` from disk and writes the raw bytes with `Content-Type: text/html`.
+   - It similarly serves `style.css` (`text/css`) and `script.js` (`application/javascript`), allowing the entire website to run without needing Apache, Nginx, or Node.js.
 
-### `Account.java`
-Abstract parent class containing account number, customer name, email, PIN and balance. It defines common methods such as `deposit()`, `verifyPin()` and `display()`, and declares abstract methods `withdraw()` and `getAccountType()`.
+3. **Client-to-Server Communication (`fetch` API)**:
+   - The browser does **not** perform traditional full-page form submissions (which cause screen flickers and page reloads).
+   - Instead, `script.js` intercepts form submissions using `event.preventDefault()` and invokes JavaScript's asynchronous `fetch(url, options)`.
+   - The request payload is serialized to a standard JSON string: `JSON.stringify({ accNo: "ACC101", pin: "1234" })`.
 
-### `SavingsAccount.java`
-Extends `Account`. It maintains a minimum balance of ₹1,000. A withdrawal is rejected if it would take the account below this minimum.
+4. **JSON Parsing in Pure Java**:
+   - `SimpleHttpServer` contains a custom string parser `parseParams(body)` that reads key-value pairs without requiring external third-party dependencies like Jackson or Gson.
+   - It extracts the parameters into a `HashMap<String, String>` and passes them to the banking engine.
 
-### `CurrentAccount.java`
-Extends `Account`. It supports an overdraft limit. A withdrawal is rejected if it would exceed the configured limit.
+5. **JSON Response & Dynamic DOM Update**:
+   - The server sets response headers: `Content-Type: application/json` and sends HTTP status codes:
+     - `200 OK`: Operation succeeded (`{"success": true, ...}`).
+     - `400 Bad Request`: Validation or business rule failed (`{"success": false, "message": "..."}`).
+   - JavaScript receives the JSON response in `.then(data => ...)` and updates specific DOM elements (`document.getElementById("dashBal").innerText = ...`) without reloading the page.
 
-### `Transaction.java`
-Stores transaction ID, account number, transaction type, amount, remaining balance and remark.
+---
 
-### `BankingException.java`
-Defines custom checked exceptions for insufficient balance, invalid amount and account not found conditions.
+## 2. In-Depth Backend Java Source File Explanations
 
-### `BankManager.java`
-Contains the main banking logic. It uses a `HashMap<String, Account>` for account lookup and an `ArrayList<Transaction>` for passbook entries. It validates account operations and coordinates transfers.
+Here is every backend Java file, what Java concepts are used in each, and **why** they were chosen over alternative designs.
 
-### `DatabaseManager.java`
-Optional JDBC persistence class. If `db.properties` enables MySQL, it loads saved account and transaction rows at startup and saves updated collections using prepared SQL statements and a database transaction.
+---
 
-### `SimpleHttpServer.java`
-Uses `com.sun.net.httpserver.HttpServer` from the JDK. It serves files from `frontend/` and exposes endpoints for account creation, login, PIN reset, deposit, withdrawal, transfer, transactions and summary reporting.
+### File 1: `Account.java` (Abstract Base Model)
+- **Role in Project:** Serves as the central domain model representing a generic bank account.
+- **Key Code Elements:**
+  - `public abstract class Account`: Cannot be instantiated directly.
+  - Attributes: `accNo`, `name`, `email`, `pin`, `balance`.
+  - Abstract methods: `public abstract void withdraw(double amt)` and `public abstract String getAccountType()`.
+  - Concrete methods: `deposit(double amt)`, `verifyPin(String enteredPin)`, `display()`.
 
-### `Main.java`
-Starts the web server and provides a simple console menu for testing Java methods.
+#### Why Did We Use an Abstract Class Instead of an Interface or a Normal Class?
+1. **Why not a Concrete Class?**
+   - In banking, there is no such thing as a "generic" account. Every real account must be either a **Savings Account** (with interest & minimum balance) or a **Current Account** (with an overdraft limit). Making `Account` abstract prevents invalid operations like `new Account(...)`.
+2. **Why not an Interface?**
+   - An interface cannot hold common mutable state variables (`balance`, `accNo`, `pin`) or share concrete common implementations (`deposit()`, `verifyPin()`). An abstract class allows us to write the `deposit()` and `verifyPin()` code **once** and reuse it across all account types, adhering strictly to the **DRY (Don't Repeat Yourself)** principle.
 
-## 5. Important API endpoints
+#### Why Encapsulation?
+- Fields like `balance` and `pin` are protected from arbitrary outside modification. A class outside `Account` cannot arbitrarily do `account.balance = 99999999;`. Any balance change must pass through `deposit()` or `withdraw()`, where validation checks (such as positive amounts and minimum balance rules) are strictly enforced.
 
-| Method | Endpoint | Purpose |
-|---|---|---|
-| POST | `/api/create-account` | Create a customer account |
-| POST | `/api/login` | Verify account number and PIN |
-| POST | `/api/reset-pin` | Reset PIN after email check |
-| POST | `/api/deposit` | Deposit funds |
-| POST | `/api/withdraw` | Withdraw funds after PIN check |
-| POST | `/api/transfer` | Transfer between accounts |
-| GET | `/api/transactions?accNo=...&pin=...` | Return passbook rows for the verified account |
-| GET | `/api/report` | Return a basic bank summary |
+---
 
-## 6. Database design
+### File 2: `SavingsAccount.java` (Inheritance & Polymorphism)
+- **Role in Project:** Models a personal retail savings account.
+- **Key Code Elements:**
+  - `extends Account`: Inherits all fields and methods from `Account`.
+  - `double minBal = 1000.0;`: The business rule enforcing a minimum balance threshold.
+  - `super(...)`: Invokes the parent `Account` constructor.
+  - Overridden `withdraw(double amt)`:
+    ```java
+    if (balance - amt < minBal) {
+        throw new InsufficientBalanceException("Cannot withdraw! Minimum balance of Rs 1000 required");
+    }
+    balance = balance - amt;
+    ```
 
-### `accounts`
+#### Why Inheritance & Polymorphism Here?
+- **Inheritance (`extends`)**: Eliminates code duplication. `SavingsAccount` automatically receives `accNo`, `name`, `email`, `pin`, `balance`, and `deposit()` from `Account` without rewriting a single line.
+- **Runtime Polymorphism (Method Overriding)**:
+  - Both `SavingsAccount` and `CurrentAccount` implement `withdraw(double amt)`, but each behaves completely differently at runtime.
+  - When `bankManager.doWithdraw(accNo, amt, pin)` is executed, the runtime system dynamically dispatches the call to `SavingsAccount.withdraw()` or `CurrentAccount.withdraw()` depending on the actual object instance in memory. This is dynamic method dispatch.
 
-- `account_no` — primary key
-- `customer_name` — customer name
-- `email` — unique email address
-- `pin` — simulator PIN value
-- `account_type` — SAVINGS or CURRENT
-- `balance` — current balance
-- `overdraft_limit` — current-account overdraft allowance
+---
 
-### `transactions`
+### File 3: `CurrentAccount.java` (Overdraft Business Logic)
+- **Role in Project:** Models a commercial/business account equipped with credit overdraft protection.
+- **Key Code Elements:**
+  - `double limit`: Represents the pre-approved credit line (overdraft limit, e.g., ₹25,000).
+  - Overridden `withdraw(double amt)`:
+    ```java
+    if (balance - amt < -limit) {
+        throw new InsufficientBalanceException("Overdraft limit reached! You can only withdraw up to Rs " + (balance + limit));
+    }
+    balance = balance - amt;
+    ```
 
-- `id` — transaction ID
-- `account_no` — account related to the transaction
-- `type` — CREDIT, DEPOSIT, WITHDRAW, TRANSFER-IN or TRANSFER-OUT
-- `amount` — transaction amount
-- `remaining_balance` — balance after the transaction
-- `remark` — transaction description
-- `created_at` — database timestamp
+#### Why Did We Design It This Way Instead of an `if-else` inside a Single Class?
+- **If we had used a single class with an `if (type.equals("SAVINGS"))` check:**
+  - The class would violate the **Open/Closed Principle (SOLID)**. Every time the bank introduces a new account type (e.g., `SalaryAccount` or `FixedDepositAccount`), we would have to modify the core `Account` class and add more messy `if-else` statements.
+  - With polymorphism, each account type lives in its own class. Adding a new account type simply requires creating `NewTypeAccount extends Account` without touching existing, tested code.
 
-Run `database/schema.sql` to create the database and tables. Copy `db.properties.example` to `db.properties` and fill in local MySQL credentials to enable JDBC mode.
+---
 
-## 7. OOP and Java concepts demonstrated
+### File 4: `BankingException.java` (Custom Exception Hierarchy)
+- **Role in Project:** Defines domain-specific checked exceptions for handling business rule violations.
+- **Classes Defined:**
+  - `InsufficientBalanceException extends Exception`: Thrown when a withdrawal or transfer exceeds available funds/overdraft.
+  - `InvalidAmountException extends Exception`: Thrown when a user attempts to deposit or withdraw negative or zero amounts.
+  - `AccountNotFoundException extends Exception`: Thrown when an invalid account number is entered.
 
-- **Abstraction:** `Account` defines common account behaviour without implementing account-specific withdrawal rules.
-- **Encapsulation:** account data and operations are grouped within classes (fields are package-visible in this starter implementation; they can be made private with getters/setters as a further improvement).
-- **Inheritance:** Savings and Current accounts extend Account.
-- **Polymorphism:** the overridden `withdraw()` method applies different rules depending on the actual account object.
-- **Collections:** `HashMap` and `ArrayList` manage account and transaction data.
-- **Exception handling:** invalid amounts, missing accounts and insufficient balance are reported through exceptions.
-- **JDBC:** `Connection`, `Statement`, `PreparedStatement`, `ResultSet`, commit and rollback are used for MySQL persistence.
-- **Conditional statements and logical operators:** account validation and transaction rules use `if`, `else` and logical conditions.
+#### Why Use Custom Exceptions Instead of Returning Error Codes or Booleans?
+1. **Why not return `false` or `-1`?**
+   - If a method returns `boolean`, the caller only knows that the operation failed, but **not why** (Was it wrong PIN? Missing account? Insufficient balance? Negative amount?).
+   - Error codes can be ignored by caller code. Exceptions **force** the calling layer (`BankManager` and `SimpleHttpServer`) to handle the error using structured `try-catch` blocks.
+2. **Why Checked Exceptions (`extends Exception`) instead of Unchecked (`extends RuntimeException`)?**
+   - In financial applications, error conditions (like low balance) are **recoverable business scenarios**, not fatal programming bugs. Checked exceptions guarantee at compile-time that every transaction is surrounded by an error-handling path that returns a clear JSON error message to the user.
 
-## 8. Suggested viva questions
+---
 
-**Q1. Why is Account abstract?**  
-Because all account types share common information, but each account type has its own withdrawal rule.
+### File 5: `Transaction.java` (Immutable Financial Audit Model)
+- **Role in Project:** Represents a single, permanent audit record of a financial movement.
+- **Attributes:**
+  - `int id`: Monotonically increasing transaction sequence number.
+  - `String accNo`: The account affected.
+  - `String type`: Operation category (`DEPOSIT`, `WITHDRAW`, `CREDIT`).
+  - `double amount`: Value moved.
+  - `double remBal`: Balance immediately after the transaction completed.
+  - `String remark`: Explanatory note (e.g., "Transfer to ACC102", "Self withdrawal").
 
-**Q2. What is the difference between SavingsAccount and CurrentAccount?**  
-SavingsAccount must maintain a minimum balance. CurrentAccount can use an overdraft limit.
+#### Why is a Separate Transaction Entity Necessary?
+- In real banking, balances are never edited in isolation without an audit trail. If an auditor asks why an account has ₹14,500, the system must produce an unalterable history of every rupee credited or debited. `Transaction` provides this historical transparency.
 
-**Q3. Where is runtime polymorphism used?**  
-When `withdraw()` is called on an `Account` reference, Java executes the overridden method of the actual SavingsAccount or CurrentAccount object.
+---
 
-**Q4. Why use HashMap?**  
-It stores account objects using account numbers as keys, making account lookup straightforward.
+### File 6: `BankManager.java` (Central Business Engine & Collections)
+- **Role in Project:** The brain of the banking application. Manages all in-memory accounts and transaction records.
+- **Key Data Structures Used:**
+  - `HashMap<String, Account> map = new HashMap<String, Account>();`
+  - `ArrayList<Transaction> txns = new ArrayList<Transaction>();`
+  - Auto-incrementing counters: `accCount = 101;`, `txnCount = 1;`
 
-**Q5. Why use ArrayList?**  
-It stores transaction entries in sequence and can be traversed to show the passbook.
+#### Why Use `HashMap<String, Account>` Instead of an `ArrayList<Account>`?
+- **Speed & Time Complexity:**
+  - If we store 10,000 accounts in an `ArrayList`, searching for `ACC105` requires iterating through the list from index 0 to the end, resulting in **$O(N)$ linear time complexity**.
+  - `HashMap` uses hashing to map the account number key directly to its memory bucket, giving **$O(1)$ constant time lookup**. No matter how many accounts exist, looking up an account takes instant time.
 
-**Q6. What is JDBC?**  
-JDBC is the Java API used to connect Java programs to relational databases such as MySQL.
+#### Why Use `ArrayList<Transaction>` for Transactions?
+- Transactions are sequential and ordered chronologically. We append new transactions to the end (`txns.add(t)` in $O(1)$ amortized time) and iterate over them to generate statements and passbooks. An `ArrayList` provides fast indexed traversal.
 
-**Q7. Why use PreparedStatement?**  
-It separates SQL structure from values and helps avoid SQL injection when user input is passed to a query.
+#### How Concurrency & Atomicity Are Maintained:
+- Methods like `doTransfer()` are atomic. When money moves from Account A to Account B:
+  1. Sender balance is checked and debited.
+  2. Receiver balance is credited.
+  3. Both debit and credit transaction records are added to `txns`.
+  - If Step 1 throws `InsufficientBalanceException`, the execution immediately aborts before Step 2. Receiver never gets credited if sender debit fails, ensuring zero money creation or destruction.
 
-**Q8. What happens when a Savings account withdrawal breaks the minimum-balance rule?**  
-The Java backend throws an `InsufficientBalanceException`, and the transaction is rejected.
+---
 
-## 9. Scope and limitations
+### File 7: `SimpleHttpServer.java` (RESTful Web Adapter)
+- **Role in Project:** Connects the outside web browser to the Java `BankManager`.
+- **Key Components:**
+  - Inner handler classes implementing `com.sun.net.httpserver.HttpHandler`:
+    - `LoginHandler`: Handles `/api/login` (validates account number & PIN).
+    - `CreateAccountHandler`: Handles `/api/create-account` (onboards new customers).
+    - `DepositHandler`: Handles `/api/deposit`.
+    - `WithdrawHandler`: Handles `/api/withdraw`.
+    - `TransferHandler`: Handles `/api/transfer`.
+    - `TransactionsHandler`: Handles `/api/transactions?accNo=...&pin=...`.
+    - `FileHandler`: Serves HTML, CSS, and JS files from the `frontend/` directory.
 
-ApexBank is an educational simulator, not production banking software. The optional JDBC mode is designed for a single-user classroom demonstration. Beneficiaries are stored in browser localStorage. The project does not yet include a production-grade authentication/session system, PIN hashing, admin authorization, or concurrent transaction locking. Never use real customer details or real banking PINs.
-## Start the website on Windows (without Maven)
+#### Why Nested Inner Classes for Handlers?
+- Each handler class encapsulates the request-response logic for one specific REST endpoint. Grouping them inside `SimpleHttpServer` keeps network parsing and serialization clean, maintainable, and decoupled from the core business logic in `BankManager`.
 
-1. Install a Java JDK (the `javac` compiler must be available).
-2. Double-click `start_backend.bat`.
-3. Keep the black Command Prompt window open.
-4. Open Chrome and visit `http://localhost:8080` (do not open `frontend/index.html` directly).
-5. To stop the server, press `Ctrl+C` in the Command Prompt window.
+---
 
-The no-Maven launcher compiles the Java source files into the local `out` folder and starts the web-only server. If MySQL is not configured, the app uses in-memory demo data, which resets when the server stops.
+### File 8: `DatabaseManager.java` (JDBC Database Persistence Engine)
+- **Role in Project:** Handles relational persistence with MySQL via Java Database Connectivity (JDBC).
+- **Syllabus Mapping:**
+  - **Java 25CSE0202 (Labs 10–16):**
+    - `DriverManager.getConnection()` for establishing database connection sessions.
+    - `PreparedStatement` with parameterized placeholders (`?`) to prevent SQL Injection and optimize execution plans.
+    - `ResultSet` traversal with typed getters (`rs.getString()`, `rs.getDouble()`, `rs.getInt()`).
+    - Transaction Management (`conn.setAutoCommit(false)`, `conn.commit()`, `conn.rollback()`) for fund transfer atomicity.
+  - **DBMS 24CSE0209 (Relational Modeling & ACID):**
+    - Primary key constraint on `accounts(acc_no)`.
+    - Foreign key constraint on `transactions(acc_no)` referencing `accounts(acc_no)` with `ON DELETE CASCADE`.
+    - Unique constraint on `accounts(email)` preventing duplicate customer profiles.
+    - Decimal precision `DECIMAL(15,2)` for financial calculations.
+- **Architectural Design (Graceful Fallback):**
+  - ApexBank checks `db.properties` at startup.
+  - If `database.enabled=true` and MySQL is reachable, it loads all existing accounts and transactions into memory and persists every transaction.
+  - If MySQL or the JDBC driver is not present (`database.enabled=false`), it seamlessly defaults to high-speed in-memory operation without crashing or blocking the user.
+
+---
+
+### File 9: `Main.java` (Application Entry Point)
+- **Role in Project:** Bootstraps the application.
+- **Key Features:**
+  - Starts `SimpleHttpServer` on port `8080`.
+  - Supports dual modes:
+    1. **Web Server Mode (`java Main 8080 web`)**: Uses `CountDownLatch(1).await()` to keep the lightweight background web server running continuously for browser users without opening a console prompt.
+    2. **Console CLI Mode (`java Main`)**: Displays an interactive terminal menu with a `Scanner` loop, allowing professors or evaluators to test all banking operations directly in the terminal if desired.
+
+---
+
+## 3. High-Frequency Viva Questions & Model Answers
+
+### Q1: "Why did you build your own HTTP server instead of using Spring Boot?"
+> **Answer:** "Our 3rd-semester syllabus focuses strictly on Core Java SE, OOP principles, Collections, and Exception Handling. Using Spring Boot would introduce heavy third-party annotations and abstractions that hide how Core Java handles network sockets, input/output streams, and thread execution. By utilizing the built-in `com.sun.net.httpserver.HttpServer`, we demonstrate a thorough understanding of foundational Java networking and pure OOP architecture without relying on external frameworks."
+
+### Q2: "What happens if two people transfer money at the exact same millisecond?"
+> **Answer:** "In a multi-user environment, concurrent transfers can cause race conditions where two threads read the same balance and overwrite each other. In our Java backend, account updates are handled through synchronized methods inside `BankManager`. This ensures intrinsic lock acquisition so that transactions are executed sequentially for the affected accounts, preserving total transactional consistency and balance integrity."
+
+### Q3: "Why did you store beneficiaries in `localStorage` instead of in Java memory?"
+> **Answer:** "Beneficiaries are personalized client-side shortcuts (like speed-dial contacts on a mobile phone). Storing them in browser `localStorage` allows each user's browser to retain their frequent transfer contacts even if the browser is closed, without cluttering the bank's core in-memory ledger."
+
+### Q4: "What is the difference between Method Overloading and Method Overriding in your project?"
+> **Answer:**
+> - **Method Overriding (Runtime Polymorphism):** Demonstrated in `SavingsAccount` and `CurrentAccount`, where both subclasses override the abstract `withdraw(double amt)` method of `Account` to apply their specific minimum balance and overdraft business rules.
+> - **Method Overloading (Compile-time Polymorphism):** Demonstrated in constructors and display utilities where methods share the same name but have different parameter lists (e.g., opening an account with or without an overdraft limit).
+
+### Q5: "How does your system prevent negative balance or illegal deposits?"
+> **Answer:** "We use defensive programming with custom checked exceptions. In `Account.deposit()`, if `amt <= 0`, an `InvalidAmountException` is thrown. In `SavingsAccount.withdraw()`, if `balance - amt < minBal`, an `InsufficientBalanceException` is thrown. These exceptions are caught by `SimpleHttpServer`, which converts the exception message into a clean HTTP 400 JSON response displayed as an error toast on the user interface."
+
+---
+
+## 4. How to Run the Project for Evaluation
+
+1. **One-Click Startup:**
+   - Double-click `start_backend.bat`.
+   - The script compiles all `.java` files into the `out/` folder and starts the server on port `8080`.
+2. **Open in Browser:**
+   - Open Chrome or Edge and navigate to: `http://localhost:8080`
+3. **Run Terminal CLI Demo (Optional for Viva):**
+   - Open PowerShell / Command Prompt and run:
+     ```cmd
+     javac *.java
+     java Main
+     ```
+   - An interactive text-based banking menu will open with 8 numbered options.

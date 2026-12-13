@@ -10,7 +10,13 @@ public class BankManager {
     int accCount = 101;
     int txnCount = 1;
 
+    DatabaseManager dbManager;
+
     public BankManager() {
+        dbManager = new DatabaseManager();
+        if (dbManager.isEnabled()) {
+            dbManager.loadData(this);
+        }
     }
 
     public Account openAccount(String name, String email, String pin, String type, double bal, double limit) throws Exception {
@@ -45,6 +51,14 @@ public class BankManager {
         if (bal > 0) {
             Transaction t = new Transaction(txnCount++, accNo, "CREDIT", bal, bal, "Opening balance");
             txns.add(t);
+            if (dbManager.isEnabled()) {
+                dbManager.saveAccount(acc, limit);
+                dbManager.updateBalanceAndRecordTxn(acc, t);
+            }
+        } else {
+            if (dbManager.isEnabled()) {
+                dbManager.saveAccount(acc, limit);
+            }
         }
 
         return acc;
@@ -79,6 +93,9 @@ public class BankManager {
             throw new Exception("New Security PIN must be at least 4 digits!");
         }
         a.pin = newPin.trim();
+        if (dbManager.isEnabled()) {
+            dbManager.updatePin(a.accNo, a.pin);
+        }
         System.out.println("PIN successfully updated for " + a.accNo);
     }
 
@@ -90,6 +107,9 @@ public class BankManager {
                       : "Cash deposited";
         Transaction t = new Transaction(txnCount++, a.accNo, "DEPOSIT", amt, a.balance, note);
         txns.add(t);
+        if (dbManager.isEnabled()) {
+            dbManager.updateBalanceAndRecordTxn(a, t);
+        }
     }
 
     public void doWithdraw(String accNo, double amt, String enteredPin) throws Exception {
@@ -100,6 +120,9 @@ public class BankManager {
         a.withdraw(amt);
         Transaction t = new Transaction(txnCount++, accNo, "WITHDRAW", amt, a.balance, "Self withdrawal");
         txns.add(t);
+        if (dbManager.isEnabled()) {
+            dbManager.updateBalanceAndRecordTxn(a, t);
+        }
     }
 
     public void doTransfer(String from, String to, double amt, String senderPin) throws Exception {
@@ -128,6 +151,10 @@ public class BankManager {
 
         txns.add(t1);
         txns.add(t2);
+
+        if (dbManager.isEnabled()) {
+            dbManager.recordTransfer(a1, a2, t1, t2);
+        }
 
         System.out.println("Transfer successful!");
     }

@@ -1,12 +1,6 @@
--- =======================================================
--- ApexBank Database Schema (DBMS 24CSE0209 & Java 25CSE0202)
--- Relational database design using standard SQL DDL
--- =======================================================
-
 CREATE DATABASE IF NOT EXISTS apexbank;
 USE apexbank;
 
--- 1. Accounts Table (Primary Entity)
 CREATE TABLE IF NOT EXISTS accounts (
     account_no VARCHAR(20) PRIMARY KEY,
     customer_name VARCHAR(100) NOT NULL,
@@ -17,7 +11,6 @@ CREATE TABLE IF NOT EXISTS accounts (
     overdraft_limit DECIMAL(14, 2) NOT NULL DEFAULT 0.00
 );
 
--- 2. Transactions Table (Transaction Log)
 CREATE TABLE IF NOT EXISTS transactions (
     id INT PRIMARY KEY,
     account_no VARCHAR(20) NOT NULL,
@@ -29,7 +22,6 @@ CREATE TABLE IF NOT EXISTS transactions (
     CONSTRAINT fk_transactions_account FOREIGN KEY (account_no) REFERENCES accounts(account_no) ON DELETE CASCADE
 );
 
--- 3. Beneficiaries Table (DBMS 3NF + Foreign Keys Demo)
 CREATE TABLE IF NOT EXISTS beneficiaries (
     id INT PRIMARY KEY AUTO_INCREMENT,
     owner_account_no VARCHAR(20) NOT NULL,
@@ -39,17 +31,14 @@ CREATE TABLE IF NOT EXISTS beneficiaries (
     CONSTRAINT fk_ben_target FOREIGN KEY (beneficiary_account_no) REFERENCES accounts(account_no) ON DELETE CASCADE
 );
 
--- 4. Index for faster passbook lookups
 CREATE INDEX idx_txn_account ON transactions(account_no);
 
--- 5. View summarizing accounts and transaction counts
 CREATE OR REPLACE VIEW account_overview AS
 SELECT a.account_no, a.customer_name, a.account_type, a.balance, COUNT(t.id) AS total_transactions
 FROM accounts a
 LEFT JOIN transactions t ON a.account_no = t.account_no
 GROUP BY a.account_no, a.customer_name, a.account_type, a.balance;
 
--- 6. Audit Log & Triggers (PIN change & Account closure)
 CREATE TABLE IF NOT EXISTS audit_log (
     log_id INT PRIMARY KEY AUTO_INCREMENT,
     account_no VARCHAR(20) NOT NULL,

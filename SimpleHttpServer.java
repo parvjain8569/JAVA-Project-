@@ -35,6 +35,7 @@ public class SimpleHttpServer {
             server.createContext("/api/analytics", new AnalyticsHandler());
             server.createContext("/api/update-profile", new UpdateProfileHandler());
             server.createContext("/api/close-account", new CloseAccountHandler());
+            server.createContext("/api/beneficiaries", new BeneficiariesHandler());
 
             server.setExecutor(Executors.newFixedThreadPool(4));
             server.start();
@@ -203,7 +204,9 @@ public class SimpleHttpServer {
                 String pin = p.get("pin");
 
                 Account a = bank.login(accNo, pin);
-                String json = "{\"success\":true,\"accNo\":\"" + jsonEscape(a.accNo) + "\",\"name\":\"" + jsonEscape(a.name) + "\",\"email\":\"" + jsonEscape(a.email) + "\",\"type\":\"" + jsonEscape(a.getAccountType()) + "\",\"balance\":" + a.balance + "}";
+                double interest = (a instanceof InterestBearing) ? ((InterestBearing) a).calculateInterest() : 0;
+                double limit = (a instanceof CurrentAccount) ? ((CurrentAccount) a).limit : 0;
+                String json = "{\"success\":true,\"accNo\":\"" + jsonEscape(a.accNo) + "\",\"name\":\"" + jsonEscape(a.name) + "\",\"email\":\"" + jsonEscape(a.email) + "\",\"type\":\"" + jsonEscape(a.getAccountType()) + "\",\"balance\":" + a.balance + ",\"interest\":" + interest + ",\"limit\":" + limit + "}";
                 sendJson(exchange, 200, json);
             } catch (Exception e) {
                 try { sendJson(exchange, 400, "{\"success\":false,\"message\":\"" + e.getMessage() + "\"}"); } catch (Exception ignored) {}
@@ -366,6 +369,49 @@ public class SimpleHttpServer {
                 HashMap<String, String> p = parseParams(getBody(exchange));
                 bank.closeAccount(p.get("accNo"), p.get("pin"));
                 sendJson(exchange, 200, "{\"success\":true,\"message\":\"Account closed successfully.\"}");
+            } catch (Exception e) {
+                try { sendJson(exchange, 400, "{\"success\":false,\"message\":\"" + jsonEscape(e.getMessage()) + "\"}"); } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    class BeneficiariesHandler implements HttpHandler {
+        public void handle(HttpExchange exchange) {
+            try {
+                String method = exchange.getRequestMethod();
+                if ("GET".equalsIgnoreCase(method)) {
+                    String query = exchange.getRequestURI().getRawQuery();
+                    String accNo = null;
+                    String pin = null;
+                    if (query != null) {
+                        for (String part : query.split("&")) {
+                            if (part.startsWith("accNo=")) accNo = URLDecoder.decode(part.substring(6), "UTF-8");
+                            if (part.startsWith("pin=")) pin = URLDecoder.decode(part.substring(4), "UTF-8");
+                        }
+                    }
+                    java.util.ArrayList<String[]> list = bank.getBeneficiaries(accNo, pin);
+                    StringBuilder sb = new StringBuilder("[");
+                    for (int i = 0; i < list.size(); i++) {
+                        if (i > 0) sb.append(",");
+                        String[] b = list.get(i);
+                        sb.append("{\"accNo\":\"").append(jsonEscape(b[0]))
+                          .append("\",\"name\":\"").append(jsonEscape(b[1]))
+                          .append("\",\"holder\":\"").append(jsonEscape(b[2])).append("\"}");
+                    }
+                    sb.append("]");
+                    sendJson(exchange, 200, sb.toString());
+                    return;
+                }
+
+                HashMap<String, String> p = parseParams(getBody(exchange));
+                String action = p.containsKey("action") ? p.get("action") : "add";
+                if ("remove".equalsIgnoreCase(action)) {
+                    bank.removeBeneficiary(p.get("accNo"), p.get("pin"), p.get("targetAcc"));
+                    sendJson(exchange, 200, "{\"success\":true,\"message\":\"Beneficiary removed.\"}");
+                } else {
+                    bank.addBeneficiary(p.get("accNo"), p.get("pin"), p.get("targetAcc"), p.get("name"));
+                    sendJson(exchange, 200, "{\"success\":true,\"message\":\"Beneficiary saved successfully.\"}");
+                }
             } catch (Exception e) {
                 try { sendJson(exchange, 400, "{\"success\":false,\"message\":\"" + jsonEscape(e.getMessage()) + "\"}"); } catch (Exception ignored) {}
             }

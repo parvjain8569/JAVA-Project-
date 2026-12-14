@@ -100,6 +100,7 @@
           <button class="side-link" data-section="transfer" onclick="showSection('transfer')"><i class="bi bi-arrow-left-right"></i> Transfer money</button>
           <button class="side-link" data-section="beneficiaries" onclick="showSection('beneficiaries')"><i class="bi bi-people"></i> Beneficiaries</button>
           <button class="side-link" data-section="passbook" onclick="showSection('passbook')"><i class="bi bi-receipt"></i> Passbook</button>
+          <button class="side-link" data-section="settings" onclick="showSection('settings')"><i class="bi bi-person-gear"></i> Account settings</button>
           <div class="sidebar-help"><i class="bi bi-info-circle"></i><strong>Need a hand?</strong><span>This is a simulated banking environment for your Java project.</span></div>
         </aside>
 
@@ -117,12 +118,19 @@
               <button onclick="showSection('withdraw')"><span class="quick-icon sand"><i class="bi bi-cash"></i></span><strong>Withdraw</strong><small>Withdraw from your account</small></button>
               <button onclick="showSection('passbook')"><span class="quick-icon lilac"><i class="bi bi-journal-text"></i></span><strong>Passbook</strong><small>Review your activity</small></button>
             </div>
+            <div class="analytics-grid">
+              <div class="stat-card"><span class="mini-label">TOTAL CREDITED</span><strong id="statDeposited">₹0.00</strong><small id="statTxnCount">0 transactions</small></div>
+              <div class="stat-card"><span class="mini-label">TOTAL DEBITED</span><strong id="statWithdrawn">₹0.00</strong><small>Withdrawals & transfers</small></div>
+              <div class="stat-card"><span class="mini-label">AVERAGE TXN</span><strong id="statAverage">₹0.00</strong><small>Per entry average</small></div>
+              <div class="stat-card"><span class="mini-label">HIGHEST TXN</span><strong id="statHighest">₹0.00</strong><small>Largest movement</small></div>
+            </div>
             <div class="two-column">
               <div class="panel account-panel">
                 <div class="panel-heading"><div><span class="mini-label">ACCOUNT DETAILS</span><h3>My account</h3></div><span class="type-chip" id="accountTypeChip">Savings</span></div>
                 <div class="detail-row"><span>Account holder</span><strong id="accountHolder">—</strong></div>
                 <div class="detail-row"><span>Account number</span><strong id="accountNumber">—</strong></div>
                 <div class="detail-row"><span>Email address</span><strong id="accountEmail">—</strong></div>
+                <div class="detail-row"><span id="accountExtraLabel">Annual interest (4%)</span><strong id="accountExtraValue">₹0.00</strong></div>
               </div>
               <div class="panel activity-panel">
                 <div class="panel-heading"><div><span class="mini-label">YOUR ACTIVITY</span><h3>Before you go</h3></div><i class="bi bi-shield-check panel-heading-icon"></i></div>
@@ -161,13 +169,70 @@
 
           <section id="sec-passbook" class="pageSection" style="display:none">
             <div class="page-heading"><span class="mini-label">ACCOUNT RECORDS</span><h2>Transaction passbook</h2><p>A record of deposits, withdrawals and transfers made through your account.</p></div>
-            <div class="panel table-panel"><div class="panel-heading"><div><span class="mini-label">RECENT ACTIVITY</span><h3>All transactions</h3></div><button class="button button-outline button-small" onclick="downloadStatement()"><i class="bi bi-download"></i> Download CSV</button></div><div class="table-scroll"><table><thead><tr><th>Reference</th><th>Type</th><th>Amount</th><th>Balance</th><th>Remark</th></tr></thead><tbody id="passbookTbody"><tr><td colspan="5" class="empty-cell">No transactions yet.</td></tr></tbody></table></div></div>
+            <div class="panel table-panel">
+              <div class="panel-heading"><div><span class="mini-label">RECENT ACTIVITY</span><h3>All transactions</h3></div><button class="button button-outline button-small" onclick="downloadStatement()"><i class="bi bi-download"></i> Download CSV</button></div>
+              <div class="filter-bar">
+                <input type="text" id="txnSearch" placeholder="Search remark or #reference..." oninput="renderPassbook()">
+                <select id="txnTypeFilter" onchange="renderPassbook()">
+                  <option value="ALL">All types</option>
+                  <option value="CREDIT">CREDIT</option>
+                  <option value="DEPOSIT">DEPOSIT</option>
+                  <option value="WITHDRAW">WITHDRAW</option>
+                  <option value="TRANSFER-IN">TRANSFER-IN</option>
+                  <option value="TRANSFER-OUT">TRANSFER-OUT</option>
+                </select>
+                <select id="txnSort" onchange="renderPassbook()">
+                  <option value="newest">Newest first</option>
+                  <option value="oldest">Oldest first</option>
+                  <option value="amount_desc">Highest amount</option>
+                  <option value="amount_asc">Lowest amount</option>
+                </select>
+              </div>
+              <div class="table-scroll"><table><thead><tr><th>Reference</th><th>Type</th><th>Amount</th><th>Balance</th><th>Remark</th><th>Date &amp; Time</th></tr></thead><tbody id="passbookTbody"><tr><td colspan="6" class="empty-cell">No transactions yet.</td></tr></tbody></table></div>
+            </div>
+          </section>
+
+          <section id="sec-settings" class="pageSection" style="display:none">
+            <div class="page-heading"><span class="mini-label">ACCOUNT SETTINGS</span><h2>Manage your profile</h2><p>Update your registered name and email address.</p></div>
+            <div class="form-panel">
+              <form onsubmit="handleUpdateProfile(event)">
+                <label for="setProfileName">Full name</label>
+                <input type="text" id="setProfileName" placeholder="Enter your full name" required>
+                <label for="setProfileEmail">Email address</label>
+                <input type="email" id="setProfileEmail" placeholder="name@example.com" required>
+                <label for="setProfilePin">Confirm with your security PIN</label>
+                <input type="password" id="setProfilePin" maxlength="6" placeholder="Enter your PIN" required>
+                <button class="button button-primary" type="submit">Save profile changes</button>
+              </form>
+            </div>
+            <div class="form-panel" style="margin-top:16px">
+              <div class="danger-header">
+                <h3 class="danger-title">Close account</h3>
+                <p>For safety, an account can only be closed after its balance reaches ₹0.00.</p>
+              </div>
+              <form onsubmit="handleCloseAccount(event)">
+                <label for="closeAccPin">Confirm with your security PIN</label>
+                <input type="password" id="closeAccPin" maxlength="6" placeholder="Enter your PIN" required>
+                <button class="button button-danger" type="submit">Close my account</button>
+              </form>
+            </div>
           </section>
         </div>
       </div>
     </section>
     <footer class="site-footer"><span>© 2026 ApexBank · Java Banking Simulator</span><span>Academic demonstration project · No real money is involved</span></footer>
   </main>
+  <div id="confirmModal" class="modal-backdrop" style="display:none" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <span class="mini-label">PLEASE CONFIRM</span>
+      <h3 id="confirmTitle">Confirm action</h3>
+      <p id="confirmMessage">Are you sure you want to continue?</p>
+      <div class="modal-actions">
+        <button type="button" class="button button-outline" onclick="closeConfirmModal(false)">Cancel</button>
+        <button type="button" id="confirmOkBtn" class="button button-primary" onclick="closeConfirmModal(true)">Confirm</button>
+      </div>
+    </div>
+  </div>
   <script src="script.js"></script>
 </body>
 </html>

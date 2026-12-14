@@ -18,8 +18,6 @@ public class Main {
         System.out.println("  Open in browser: http://localhost:" + port);
         
 
-        // Web-only mode is used by start_backend.bat so students do not
-        // have to interact with the separate console banking menu.
         if (args.length > 1 && "web".equalsIgnoreCase(args[1])) {
             try {
                 new CountDownLatch(1).await();
@@ -31,7 +29,7 @@ public class Main {
 
         int ch = 0;
 
-        while (ch != 8) {
+        while (ch != 9) {
             System.out.println("\n*** APEXBANK SIMULATOR MENU ***");
             System.out.println("1. Open Account");
             System.out.println("2. Deposit Money (Enter Any Account No)");
@@ -40,7 +38,8 @@ public class Main {
             System.out.println("5. Check Account Balance");
             System.out.println("6. Account Passbook / Transactions");
             System.out.println("7. Total Bank Cash Report");
-            System.out.println("8. Exit");
+            System.out.println("8. Export Transactions to CSV");
+            System.out.println("9. Exit");
             System.out.print("Enter your choice: ");
 
             try {
@@ -137,11 +136,16 @@ public class Main {
                         break;
 
                     case 8:
+                        bank.exportTransactionsCsv("apexbank-transactions.csv");
+                        System.out.println("Transactions exported to apexbank-transactions.csv");
+                        break;
+
+                    case 9:
                         System.out.println("Exiting system. Bye!");
                         break;
 
                     default:
-                        System.out.println("Invalid choice! Enter between 1 to 8.");
+                        System.out.println("Invalid choice! Enter between 1 to 9.");
                 }
             } catch (InsufficientBalanceException e) {
                 System.out.println("Balance Error: " + e.getMessage());
